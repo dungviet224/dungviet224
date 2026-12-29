@@ -2112,6 +2112,7 @@
       remediation: [],
       activeConsecutiveId: null,
       lastQuestionId: null,
+      sameIdStreak: 0,
       lastOptionOrders: {},
       currentCard: null,
       totalTurns: 0,
@@ -2285,9 +2286,19 @@
         state = {
           unseenQueue: parsed.unseenQueue.filter((id) => validIds.has(id)),
           masteredIds: parsed.masteredIds.filter((id) => validIds.has(id)),
-          remediation: parsed.remediation.filter((r) => r && validIds.has(r.id)),
+          remediation: parsed.remediation
+            .filter((r) => r && validIds.has(r.id))
+            .map((r) => ({
+              id: r.id,
+              phase: r.phase || 'waiting',
+              waitRemaining: Number(r.waitRemaining) || 0,
+              consecutiveShown: Number(r.consecutiveShown ?? r.consecutiveDone) || 0,
+              interleavedShown: Number(r.interleavedShown ?? r.interleavedDone) || 0,
+              interleaveGap: Number(r.interleaveGap) || 0,
+            })),
           activeConsecutiveId: validIds.has(parsed.activeConsecutiveId) ? parsed.activeConsecutiveId : null,
           lastQuestionId: validIds.has(parsed.lastQuestionId) ? parsed.lastQuestionId : null,
+          sameIdStreak: Number(parsed.sameIdStreak) || 0,
           lastOptionOrders:
             parsed.lastOptionOrders && typeof parsed.lastOptionOrders === 'object' ? parsed.lastOptionOrders : {},
           currentCard: loadedCard,
@@ -2381,8 +2392,15 @@
     }
 
     // Tạo thẻ câu hỏi mới (hỗ trợ cả Trắc nghiệm 4 lựa chọn và Đúng - Sai 4 ý)
-    function buildCard(question) {
+    function buildCard(question, opts = {}) {
       const prevOrderKey = state.lastOptionOrders[question.id] || '';
+      const isSeparator = Boolean(opts.isSeparator);
+
+      if (state.lastQuestionId === question.id) {
+        state.sameIdStreak = (state.sameIdStreak || 0) + 1;
+      } else {
+        state.sameIdStreak = 1;
+      }
       state.lastQuestionId = question.id;
 
       if (question.type === 'tf') {
@@ -2401,6 +2419,7 @@
           userAnswers: shuffled.map(() => null),
           answered: false,
           wasCorrect: null,
+          isSeparator,
         };
       }
 
@@ -2419,35 +2438,56 @@
         answered: false,
         chosenIndex: null,
         wasCorrect: null,
+        isSeparator,
       };
     }
 
-    // ===================== BỘ LẬP LỊCH CÂU HỎI (5 CHỜ → 3 LIÊN TIẾP → 3 XEN KẼ) =====================
+    // Chọn 1 câu khác để xen kẽ khi cuối bài chỉ còn 1 câu duy nhất trong hàng chờ (tránh lặp quá 3 lần liên tiếp)
+    function pickSeparatorCard(excludeId) {
+      const allQuestions = getActiveQuestions();
+      const candidates = allQuestions.filter((q) => q.id !== excludeId);
+      if (candidates.length === 0) return null;
+      const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+      return buildCard(chosen, { isSeparator: true });
+    }
+
+    // ===================== BỘ LẬP LỊCH CÂU HỎI (CHỜ 5 → TỐI ĐA 3 LIÊN TIẾP → TỐI ĐA 3 XEN KẼ) =====================
     function pickNextCard() {
-      // 1. Nếu đang trong chuỗi lặp liên tiếp 3 lần của 1 câu sai -> tiếp tục chính câu đó
+      // 1. Nếu đang trong chuỗi lặp liên tiếp (tối đa cứng 3 lần liên tiếp dù đúng hay sai)
       if (state.activeConsecutiveId !== null) {
         const activeRec = state.remediation.find(
           (r) => r.id === state.activeConsecutiveId && r.phase === 'consecutive'
         );
-        if (activeRec) {
+        if (
+          activeRec &&
+          activeRec.consecutiveShown < CONSECUTIVE_REPS_TARGET &&
+          !(state.lastQuestionId === activeRec.id && state.sameIdStreak >= CONSECUTIVE_REPS_TARGET)
+        ) {
           const q = getQuestionById(activeRec.id);
           if (q) return buildCard(q);
         } else {
+          if (activeRec && activeRec.phase === 'consecutive') {
+            activeRec.phase = 'interleaved';
+            activeRec.interleavedShown = 0;
+            activeRec.interleaveGap = 1;
+          }
           state.activeConsecutiveId = null;
         }
       }
 
-      // 2. Nếu có câu sai đã chờ đủ 5 lượt -> bắt đầu chuỗi lặp liên tiếp 3 lần
-      const readyWaiting = state.remediation.find((r) => r.phase === 'waiting' && r.waitRemaining <= 0);
+      // 2. Nếu có câu sai đã chờ đủ 5 lượt -> bắt đầu chuỗi lặp liên tiếp tối đa 3 lần (không nối đuôi chính câu vừa làm)
+      const readyWaiting = state.remediation.find(
+        (r) => r.phase === 'waiting' && r.waitRemaining <= 0 && r.id !== state.lastQuestionId
+      );
       if (readyWaiting) {
         readyWaiting.phase = 'consecutive';
-        readyWaiting.consecutiveDone = 0;
+        readyWaiting.consecutiveShown = 0;
         state.activeConsecutiveId = readyWaiting.id;
         const q = getQuestionById(readyWaiting.id);
         if (q) return buildCard(q);
       }
 
-      // 3. Xen kẽ các câu đang ở giai đoạn 3 lần xen kẽ với câu hỏi khác
+      // 3. Xen kẽ các câu đang ở giai đoạn tối đa 3 lần xen kẽ với câu hỏi khác
       const readyInterleaved = state.remediation.find(
         (r) => r.phase === 'interleaved' && r.interleaveGap <= 0 && r.id !== state.lastQuestionId
       );
@@ -2486,23 +2526,29 @@
         if (q) return buildCard(q);
       }
 
-      // Nếu còn câu đang chờ -> đẩy sớm câu chờ ít nhất vào giai đoạn lặp liên tiếp 3 lần
+      // Nếu còn câu đang chờ -> đẩy sớm câu chờ ít nhất vào giai đoạn lặp liên tiếp tối đa 3 lần
       const waitingList = state.remediation
         .filter((r) => r.phase === 'waiting')
         .sort((a, b) => a.waitRemaining - b.waitRemaining);
       if (waitingList.length > 0) {
-        const nextWaiting = waitingList[0];
+        const nextWaiting = waitingList.find((r) => r.id !== state.lastQuestionId) || waitingList[0];
+        if (nextWaiting.id === state.lastQuestionId) {
+          return pickSeparatorCard(state.lastQuestionId);
+        }
         nextWaiting.phase = 'consecutive';
         nextWaiting.waitRemaining = 0;
-        nextWaiting.consecutiveDone = 0;
+        nextWaiting.consecutiveShown = 0;
         state.activeConsecutiveId = nextWaiting.id;
         const q = getQuestionById(nextWaiting.id);
         if (q) return buildCard(q);
       }
 
-      // Trường hợp cuối cùng chỉ còn đúng 1 câu ở giai đoạn xen kẽ -> cho làm nốt để hoàn thành 100%
+      // Cuối bài chỉ còn đúng 1 câu ở giai đoạn xen kẽ và vừa mới làm xong câu đó -> chèn 1 câu khác để xen kẽ, không lặp liên tiếp quá 3 lần
       if (state.remediation.length > 0) {
         const lastRec = state.remediation[0];
+        if (lastRec.id === state.lastQuestionId) {
+          return pickSeparatorCard(state.lastQuestionId);
+        }
         const q = getQuestionById(lastRec.id);
         if (q) return buildCard(q);
       }
@@ -2530,71 +2576,42 @@
         }
       });
 
-      // Bước B: Cập nhật trạng thái của CHÍNH câu vừa trả lời (chạy ngầm)
+      // Nếu là câu đệm xen kẽ ở cuối bài -> chỉ phản hồi đúng/sai, không sinh thêm vòng lặp mới
+      if (card.isSeparator) {
+        if (isCorrect) {
+          state.streak += 1;
+          playSound('correct');
+        } else {
+          state.streak = 0;
+          playSound('wrong');
+          const cardEl = document.getElementById('question-card');
+          if (cardEl) {
+            cardEl.classList.remove('animate-shake');
+            void cardEl.offsetWidth;
+            cardEl.classList.add('animate-shake');
+          }
+        }
+
+        saveState();
+        renderUI();
+        if (isCorrect) {
+          autoNextTimer = setTimeout(() => {
+            nextQuestion();
+          }, CORRECT_FLASH_DELAY_MS);
+        }
+        return;
+      }
+
+      // Bước B: Cập nhật trạng thái của CHÍNH câu vừa trả lời (giới hạn cứng tối đa 3 liên tiếp + 3 xen kẽ dù đúng hay sai)
       const existingIdx = state.remediation.findIndex((r) => r.id === card.id);
 
       if (isCorrect) {
         state.streak += 1;
         playSound('correct');
-
-        if (existingIdx !== -1) {
-          const rec = state.remediation[existingIdx];
-          if (rec.phase === 'consecutive') {
-            rec.consecutiveDone += 1;
-            if (rec.consecutiveDone >= CONSECUTIVE_REPS_TARGET) {
-              // Xong 3 lần liên tiếp -> chuyển sang 3 lần xen kẽ câu khác
-              rec.phase = 'interleaved';
-              rec.interleavedDone = 0;
-              rec.interleaveGap = 1;
-              state.activeConsecutiveId = null;
-            }
-          } else if (rec.phase === 'interleaved') {
-            rec.interleavedDone += 1;
-            if (rec.interleavedDone >= INTERLEAVED_REPS_TARGET) {
-              // Xong 3 lần xen kẽ -> chính thức thuộc 100%!
-              state.remediation.splice(existingIdx, 1);
-              if (!state.masteredIds.includes(card.id)) state.masteredIds.push(card.id);
-            } else {
-              rec.interleaveGap = 1; // Bắt buộc xen ít nhất 1 câu khác
-            }
-          }
-        } else if (!state.masteredIds.includes(card.id)) {
-          state.masteredIds.push(card.id);
-        }
       } else {
         state.streak = 0;
         state.totalMistakes += 1;
         playSound('wrong');
-
-        // Gỡ khỏi danh sách đã thuộc
-        state.masteredIds = state.masteredIds.filter((id) => id !== card.id);
-
-        if (existingIdx !== -1) {
-          const rec = state.remediation[existingIdx];
-          if (rec.phase === 'consecutive') {
-            // Sai khi đang lặp liên tiếp -> đặt lại 0/3
-            rec.consecutiveDone = 0;
-            state.activeConsecutiveId = rec.id;
-          } else {
-            // Sai khi đang xen kẽ -> đưa lại chu trình chờ 5 câu -> lặp 3 -> xen kẽ 3
-            rec.phase = 'waiting';
-            rec.waitRemaining = WAIT_TURNS_BEFORE_DRILL;
-            rec.consecutiveDone = 0;
-            rec.interleavedDone = 0;
-            rec.interleaveGap = 0;
-            if (state.activeConsecutiveId === rec.id) state.activeConsecutiveId = null;
-          }
-        } else {
-          // Lần đầu làm sai câu này -> chờ 5 câu tiếp theo
-          state.remediation.push({
-            id: card.id,
-            phase: 'waiting',
-            waitRemaining: WAIT_TURNS_BEFORE_DRILL,
-            consecutiveDone: 0,
-            interleavedDone: 0,
-            interleaveGap: 0,
-          });
-        }
 
         // Rung nhẹ thẻ câu hỏi khi trả lời sai
         const cardEl = document.getElementById('question-card');
@@ -2603,6 +2620,42 @@
           void cardEl.offsetWidth;
           cardEl.classList.add('animate-shake');
         }
+      }
+
+      if (existingIdx !== -1) {
+        const rec = state.remediation[existingIdx];
+        if (rec.phase === 'consecutive') {
+          // Dù đúng hay sai vẫn đếm lượt để KHÔNG BAO GIỜ lặp liên tiếp quá 3 lần
+          rec.consecutiveShown += 1;
+          if (rec.consecutiveShown >= CONSECUTIVE_REPS_TARGET) {
+            rec.phase = 'interleaved';
+            rec.interleavedShown = 0;
+            rec.interleaveGap = 1;
+            state.activeConsecutiveId = null;
+          }
+        } else if (rec.phase === 'interleaved') {
+          // Dù đúng hay sai vẫn đếm lượt để KHÔNG BAO GIỜ lặp xen kẽ quá 3 lần
+          rec.interleavedShown += 1;
+          if (rec.interleavedShown >= INTERLEAVED_REPS_TARGET) {
+            state.remediation.splice(existingIdx, 1);
+            if (!state.masteredIds.includes(card.id)) state.masteredIds.push(card.id);
+          } else {
+            rec.interleaveGap = 1; // Bắt buộc xen ít nhất 1 câu khác trước lần tiếp theo
+          }
+        }
+      } else if (isCorrect) {
+        if (!state.masteredIds.includes(card.id)) state.masteredIds.push(card.id);
+      } else {
+        // Lần đầu làm sai câu này -> chờ 5 câu tiếp theo rồi lặp tối đa 3 liên tiếp + 3 xen kẽ
+        state.masteredIds = state.masteredIds.filter((id) => id !== card.id);
+        state.remediation.push({
+          id: card.id,
+          phase: 'waiting',
+          waitRemaining: WAIT_TURNS_BEFORE_DRILL,
+          consecutiveShown: 0,
+          interleavedShown: 0,
+          interleaveGap: 0,
+        });
       }
 
       saveState();
@@ -2668,6 +2721,7 @@
         remediation: [],
         activeConsecutiveId: null,
         lastQuestionId: null,
+        sameIdStreak: 0,
         lastOptionOrders: {},
         currentCard: null,
         totalTurns: 0,
