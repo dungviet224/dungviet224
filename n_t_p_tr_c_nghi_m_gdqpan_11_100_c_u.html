@@ -166,8 +166,8 @@
 
     // Cơ chế lặp khắc phục lỗi sai chạy ngầm
     const WAIT_TURNS_BEFORE_DRILL = 5;   // Sau 5 lần trả lời tiếp theo
-    const CONSECUTIVE_REPS_TARGET = 5;   // Lặp liên tiếp 5 lần (đổi vị trí đáp án)
-    const INTERLEAVED_REPS_TARGET = 5;   // Tiếp đó 5 lần xen kẽ câu khác (đổi vị trí đáp án)
+    const CONSECUTIVE_REPS_TARGET = 3;   // Lặp liên tiếp tối đa 3 lần (đổi vị trí đáp án)
+    const INTERLEAVED_REPS_TARGET = 3;   // Tiếp đó tối đa 3 lần xen kẽ câu khác (đổi vị trí đáp án)
     const CORRECT_FLASH_DELAY_MS = 1500; // Sáng xanh 1,5s rồi tự chuyển câu tiếp
     const ACTIVE_SUBJECT_KEY = 'lop11_active_subject_v1';
     const SOUND_KEY = 'gdqpan11_sound_enabled';
@@ -2422,9 +2422,9 @@
       };
     }
 
-    // ===================== BỘ LẬP LỊCH CÂU HỎI (5 CHỜ → 5 LIÊN TIẾP → 5 XEN KẼ) =====================
+    // ===================== BỘ LẬP LỊCH CÂU HỎI (5 CHỜ → 3 LIÊN TIẾP → 3 XEN KẼ) =====================
     function pickNextCard() {
-      // 1. Nếu đang trong chuỗi lặp liên tiếp 5 lần của 1 câu sai -> tiếp tục chính câu đó
+      // 1. Nếu đang trong chuỗi lặp liên tiếp 3 lần của 1 câu sai -> tiếp tục chính câu đó
       if (state.activeConsecutiveId !== null) {
         const activeRec = state.remediation.find(
           (r) => r.id === state.activeConsecutiveId && r.phase === 'consecutive'
@@ -2437,7 +2437,7 @@
         }
       }
 
-      // 2. Nếu có câu sai đã chờ đủ 5 lượt -> bắt đầu chuỗi lặp liên tiếp 5 lần
+      // 2. Nếu có câu sai đã chờ đủ 5 lượt -> bắt đầu chuỗi lặp liên tiếp 3 lần
       const readyWaiting = state.remediation.find((r) => r.phase === 'waiting' && r.waitRemaining <= 0);
       if (readyWaiting) {
         readyWaiting.phase = 'consecutive';
@@ -2447,7 +2447,7 @@
         if (q) return buildCard(q);
       }
 
-      // 3. Xen kẽ các câu đang ở giai đoạn 5 lần xen kẽ với câu hỏi khác
+      // 3. Xen kẽ các câu đang ở giai đoạn 3 lần xen kẽ với câu hỏi khác
       const readyInterleaved = state.remediation.find(
         (r) => r.phase === 'interleaved' && r.interleaveGap <= 0 && r.id !== state.lastQuestionId
       );
@@ -2486,7 +2486,7 @@
         if (q) return buildCard(q);
       }
 
-      // Nếu còn câu đang chờ -> đẩy sớm câu chờ ít nhất vào giai đoạn lặp liên tiếp 5 lần
+      // Nếu còn câu đang chờ -> đẩy sớm câu chờ ít nhất vào giai đoạn lặp liên tiếp 3 lần
       const waitingList = state.remediation
         .filter((r) => r.phase === 'waiting')
         .sort((a, b) => a.waitRemaining - b.waitRemaining);
@@ -2542,7 +2542,7 @@
           if (rec.phase === 'consecutive') {
             rec.consecutiveDone += 1;
             if (rec.consecutiveDone >= CONSECUTIVE_REPS_TARGET) {
-              // Xong 5 lần liên tiếp -> chuyển sang 5 lần xen kẽ câu khác
+              // Xong 3 lần liên tiếp -> chuyển sang 3 lần xen kẽ câu khác
               rec.phase = 'interleaved';
               rec.interleavedDone = 0;
               rec.interleaveGap = 1;
@@ -2551,7 +2551,7 @@
           } else if (rec.phase === 'interleaved') {
             rec.interleavedDone += 1;
             if (rec.interleavedDone >= INTERLEAVED_REPS_TARGET) {
-              // Xong 5 lần xen kẽ -> chính thức thuộc 100%!
+              // Xong 3 lần xen kẽ -> chính thức thuộc 100%!
               state.remediation.splice(existingIdx, 1);
               if (!state.masteredIds.includes(card.id)) state.masteredIds.push(card.id);
             } else {
@@ -2572,11 +2572,11 @@
         if (existingIdx !== -1) {
           const rec = state.remediation[existingIdx];
           if (rec.phase === 'consecutive') {
-            // Sai khi đang lặp liên tiếp -> đặt lại 0/5
+            // Sai khi đang lặp liên tiếp -> đặt lại 0/3
             rec.consecutiveDone = 0;
             state.activeConsecutiveId = rec.id;
           } else {
-            // Sai khi đang xen kẽ -> đưa lại chu trình chờ 5 câu -> lặp 5 -> xen kẽ 5
+            // Sai khi đang xen kẽ -> đưa lại chu trình chờ 5 câu -> lặp 3 -> xen kẽ 3
             rec.phase = 'waiting';
             rec.waitRemaining = WAIT_TURNS_BEFORE_DRILL;
             rec.consecutiveDone = 0;
